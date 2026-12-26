@@ -1,0 +1,1842 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>大肥鲸投篮·连进挑战</title>
+<style>
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    -webkit-tap-highlight-color: transparent;
+    -webkit-touch-callout: none;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #07152b;
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    touch-action: manipulation;
+  }
+  #stage-wrap {
+    position: fixed;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: radial-gradient(circle at 50% 30%, #153e75 0%, #07152b 80%);
+  }
+  canvas {
+    display: block;
+    touch-action: manipulation;
+    box-shadow: 0 18px 60px rgba(0, 0, 0, 0.55);
+  }
+</style>
+</head>
+<body>
+<div id="stage-wrap">
+  <canvas id="game"></canvas>
+</div>
+<script>
+(() => {
+  'use strict';
+
+  // =========================================================================
+  // 1. 常量与美术卡锚点色
+  // =========================================================================
+  const W = 720;
+  const H = 1280;
+  const ROUND_SECONDS = 60;
+  const BEST_KEY = 'dfj_toulan_best_v1';
+
+  // 严格遵守安全区：右侧 x > 595 留给点赞/评论/分享；底部 y > 1095 留给标题栏
+  const SAFE_RIGHT = 588;
+  const SAFE_BOTTOM = 1090;
+
+  const COLORS = {
+    whaleBlue: '#4FA8E8',
+    whaleLight: '#7EC4F7',
+    whaleDark: '#2C7AB8',
+    bellyWhite: '#EAF6FF',
+    courtDeep: '#123A6D',
+    courtNight: '#091E3D',
+    signalYellow: '#FFD23F',
+    hoopRed: '#FF3B30',
+    ink: '#0A1C36',
+    sweetGreen: '#2ECC71',
+    sweetBright: '#6DFF9C',
+    bankAmber: '#FFB020',
+    floorWood: '#C98A4B',
+    floorWoodDark: '#AF7035',
+    blush: '#FF8FA3',
+    white: '#FFFFFF'
+  };
+
+  const QUOTES = {
+    swish: ['思考中…进了！', '吃饱了就是准！', '丝滑空心入网！', '这波算力拉满！', '优雅，太优雅了！'],
+    streak: ['手热得像烤鱼！', '大肥鲸觉醒！', '停不下来了！', '今天谁也拦不住！', '火候刚好！'],
+    bank: ['擦板也是实力！', '篮板是我好兄弟！', '歪打正着~', '稳稳落袋！'],
+    miss: ['这球去吃饭了', '摆了摆了', '风太大吹偏了', '思考超时…', '手滑，不怪本鲸']
+  };
+
+  // =========================================================================
+  // 2. Canvas 初始化与 DPR 适配
+  // =========================================================================
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d', { alpha: false });
+  let viewScale = 1;
+  let dpr = 1;
+
+  function resizeCanvas() {
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const targetRatio = W / H;
+    let cssW = vw;
+    let cssH = vh;
+    if (vw / vh > targetRatio) {
+      cssH = vh;
+      cssW = Math.round(vh * targetRatio);
+    } else {
+      cssW = vw;
+      cssH = Math.round(vw / targetRatio);
+    }
+    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.style.width = cssW + 'px';
+    canvas.style.height = cssH + 'px';
+    canvas.width = Math.round(W * dpr);
+    canvas.height = Math.round(H * dpr);
+    viewScale = cssW / W;
+  }
+  window.addEventListener('resize', resizeCanvas);
+  resizeCanvas();
+
+  // =========================================================================
+  // 2.5 本地 Q 版大肥鲸精灵预加载（零外部请求，加载前自动矢量兜底）
+  // =========================================================================
+  const SPRITE_URLS = {
+    idle: 'assets/whale_idle.png',
+    shoot: 'assets/whale_shoot.png',
+    celebrate: 'assets/whale_celebrate.png',
+    miss: 'assets/whale_miss.png'
+  };
+  const sprites = {};
+  Object.keys(SPRITE_URLS).forEach((key) => {
+    const img = new Image();
+    img.src = SPRITE_URLS[key];
+    sprites[key] = img;
+  });
+
+  function getReadySprite(key) {
+    const img = sprites[key];
+    return img && img.complete && img.naturalWidth > 0 ? img : null;
+  }
+
+  // =========================================================================
+  // 3. WebAudio 零依赖音效合成引擎 + 震动反馈
+  // =========================================================================
+  const AudioEngine = {
+    ctx: null,
+    muted: false,
+    noiseBuffer: null,
+
+    unlock() {
+      if (!this.ctx) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) return;
+        this.ctx = new AC();
+        const len = this.ctx.sampleRate * 0.4;
+        const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+        const data = buf.getChannelData(0);
+        for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
+        this.noiseBuffer = buf;
+      }
+      if (this.ctx && this.ctx.state === 'suspended') {
+        this.ctx.resume().catch(() => {});
+      }
+    },
+
+    vibrate(pattern) {
+      if (this.muted) return;
+      try {
+        if (navigator && typeof navigator.vibrate === 'function') {
+          navigator.vibrate(pattern);
+        }
+      } catch (_) {}
+    },
+
+    playShoot() {
+      if (this.muted || !this.ctx) return;
+      const now = this.ctx.currentTime;
+      // 柔和空气呼啸
+      if (this.noiseBuffer) {
+        const src = this.ctx.createBufferSource();
+        src.buffer = this.noiseBuffer;
+        const filter = this.ctx.createBiquadFilter();
+        filter.type = 'bandpass';
+        filter.frequency.setValueAtTime(420, now);
+        filter.frequency.exponentialRampToValueAtTime(1400, now + 0.14);
+        filter.Q.value = 1.8;
+        const g = this.ctx.createGain();
+        g.gain.setValueAtTime(0.001, now);
+        g.gain.linearRampToValueAtTime(0.16, now + 0.04);
+        g.gain.exponentialRampToValueAtTime(0.001, now + 0.17);
+        src.connect(filter).connect(g).connect(this.ctx.destination);
+        src.start(now);
+        src.stop(now + 0.18);
+      }
+      // 轻弹低音
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(220, now);
+      osc.frequency.exponentialRampToValueAtTime(420, now + 0.09);
+      g.gain.setValueAtTime(0.14, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.11);
+      osc.connect(g).connect(this.ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.12);
+    },
+
+    playSwish(streak) {
+      this.vibrate([22, 32, 38]);
+      if (this.muted || !this.ctx) return;
+      const now = this.ctx.currentTime;
+      // 刷网丝滑音
+      if (this.noiseBuffer) {
+        const src = this.ctx.createBufferSource();
+        src.buffer = this.noiseBuffer;
+        const filter = this.ctx.createBiquadFilter();
+        filter.type = 'highpass';
+        filter.frequency.setValueAtTime(2200, now);
+        const g = this.ctx.createGain();
+        g.gain.setValueAtTime(0.001, now);
+        g.gain.linearRampToValueAtTime(0.15, now + 0.03);
+        g.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+        src.connect(filter).connect(g).connect(this.ctx.destination);
+        src.start(now);
+        src.stop(now + 0.2);
+      }
+      // 双音清脆确认（连进越高音调越亮）
+      const pitchBoost = Math.min(streak, 8) * 28;
+      const freqs = [587.33 + pitchBoost, 880 + pitchBoost * 1.25];
+      freqs.forEach((f, idx) => {
+        const osc = this.ctx.createOscillator();
+        const g = this.ctx.createGain();
+        osc.type = 'sine';
+        const t = now + idx * 0.075;
+        osc.frequency.setValueAtTime(f, t);
+        g.gain.setValueAtTime(0.001, t);
+        g.gain.linearRampToValueAtTime(0.22, t + 0.015);
+        g.gain.exponentialRampToValueAtTime(0.001, t + 0.26);
+        osc.connect(g).connect(this.ctx.destination);
+        osc.start(t);
+        osc.stop(t + 0.28);
+      });
+    },
+
+    playBank() {
+      this.vibrate([26]);
+      if (this.muted || !this.ctx) return;
+      const now = this.ctx.currentTime;
+      // 碰板闷响
+      const osc1 = this.ctx.createOscillator();
+      const g1 = this.ctx.createGain();
+      osc1.type = 'triangle';
+      osc1.frequency.setValueAtTime(175, now);
+      osc1.frequency.exponentialRampToValueAtTime(90, now + 0.08);
+      g1.gain.setValueAtTime(0.22, now);
+      g1.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
+      osc1.connect(g1).connect(this.ctx.destination);
+      osc1.start(now);
+      osc1.stop(now + 0.1);
+
+      // 落网提示音
+      const osc2 = this.ctx.createOscillator();
+      const g2 = this.ctx.createGain();
+      osc2.type = 'sine';
+      osc2.frequency.setValueAtTime(523.25, now + 0.09);
+      osc2.frequency.exponentialRampToValueAtTime(659.25, now + 0.22);
+      g2.gain.setValueAtTime(0.18, now + 0.09);
+      g2.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
+      osc2.connect(g2).connect(this.ctx.destination);
+      osc2.start(now + 0.09);
+      osc2.stop(now + 0.3);
+    },
+
+    playMiss() {
+      this.vibrate([48]);
+      if (this.muted || !this.ctx) return;
+      const now = this.ctx.currentTime;
+      // 砸筐金属声（双非谐波）
+      [290, 412].forEach((freq, i) => {
+        const osc = this.ctx.createOscillator();
+        const g = this.ctx.createGain();
+        osc.type = i === 0 ? 'square' : 'sawtooth';
+        osc.frequency.setValueAtTime(freq, now);
+        osc.frequency.exponentialRampToValueAtTime(freq * 0.55, now + 0.18);
+        g.gain.setValueAtTime(0.09, now);
+        g.gain.exponentialRampToValueAtTime(0.001, now + 0.2);
+        osc.connect(g).connect(this.ctx.destination);
+        osc.start(now);
+        osc.stop(now + 0.21);
+      });
+    },
+
+    playTick(urgent) {
+      if (this.muted || !this.ctx) return;
+      const now = this.ctx.currentTime;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(urgent ? 880 : 660, now);
+      osc.frequency.exponentialRampToValueAtTime(urgent ? 520 : 440, now + 0.06);
+      g.gain.setValueAtTime(urgent ? 0.14 : 0.08, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.08);
+      osc.connect(g).connect(this.ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.09);
+    },
+
+    playFinish() {
+      this.vibrate([40, 40, 80]);
+      if (this.muted || !this.ctx) return;
+      const now = this.ctx.currentTime;
+      const notes = [523.25, 659.25, 783.99, 1046.5];
+      notes.forEach((f, idx) => {
+        const t = now + idx * 0.085;
+        const osc = this.ctx.createOscillator();
+        const g = this.ctx.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(f, t);
+        g.gain.setValueAtTime(0.001, t);
+        g.gain.linearRampToValueAtTime(0.2, t + 0.02);
+        g.gain.exponentialRampToValueAtTime(0.001, t + 0.35);
+        osc.connect(g).connect(this.ctx.destination);
+        osc.start(t);
+        osc.stop(t + 0.37);
+      });
+    }
+  };
+
+  // =========================================================================
+  // 4. 游戏状态机与物理配置
+  // =========================================================================
+  function loadBest() {
+    try {
+      const v = parseInt(localStorage.getItem(BEST_KEY) || '0', 10);
+      return Number.isFinite(v) && v > 0 ? v : 0;
+    } catch (_) {
+      return 0;
+    }
+  }
+  function saveBest(val) {
+    try {
+      localStorage.setItem(BEST_KEY, String(val));
+    } catch (_) {}
+  }
+
+  // 观众席剪影小人（固定生成，进球时欢呼跳动）
+  const crowd = [];
+  for (let row = 0; row < 2; row++) {
+    const count = row === 0 ? 15 : 13;
+    for (let i = 0; i < count; i++) {
+      crowd.push({
+        x: 24 + (i + (row === 1 ? 0.5 : 0)) * (W / count),
+        y: 448 + row * 28,
+        r: 14 + (i % 3) * 2,
+        phase: Math.random() * Math.PI * 2,
+        hue: row === 0 ? '#0E2A52' : '#133666'
+      });
+    }
+  }
+
+  const state = {
+    phase: 'ready', // 'ready'（首屏等待第一下）| 'playing' | 'gameover'
+    timeLeft: ROUND_SECONDS,
+    lastWholeSec: ROUND_SECONDS,
+    score: 0,
+    best: loadBest(),
+    newBest: false,
+    shots: 0,
+    made: 0,
+    streak: 0,
+    maxStreak: 0,
+    paused: false,
+    gameoverLockUntil: 0,
+
+    // 力量条（避开右侧和底部安全区）
+    meter: {
+      x: 56,
+      y: 992,
+      w: 500,
+      h: 44,
+      val: 0.15,
+      dir: 1,
+      speed: 1.05,
+      sweetCenter: 0.52,
+      sweetHalf: 0.095,
+      bankMargin: 0.065,
+      lockedVal: null
+    },
+
+    // 篮筐（安全区靠左偏中，避免太靠右被按钮遮挡，且与左上 HUD 保持留白）
+    hoop: {
+      baseX: 335,
+      x: 335,
+      y: 392,
+      rimRadius: 56,
+      movePhase: 0,
+      moveAmp: 0,
+      moveSpeed: 0,
+      shakeTimer: 0,
+      boardFlash: 0,
+      netWave: 0,
+      netDir: 0
+    },
+
+    // 大肥鲸角色动画状态机
+    whale: {
+      x: 310,
+      y: 842,
+      anim: 'idle', // 'idle' | 'shoot' | 'celebrate' | 'miss'
+      animTimer: 0,
+      breathPhase: 0,
+      jumpY: 0,
+      bellyJiggle: 0,
+      eyeLookX: 0,
+      eyeLookY: -1,
+      quote: '',
+      quoteTimer: 0,
+      quoteType: 'neutral'
+    },
+
+    // 篮球物理对象
+    ball: {
+      active: false,
+      x: 365,
+      y: 800,
+      r: 31,
+      rot: 0,
+      spin: 0,
+      t: 0,
+      duration: 0.68,
+      startX: 365,
+      startY: 800,
+      peakY: 160,
+      targetX: 335,
+      targetY: 356,
+      outcome: 'swish', // 'swish' | 'bank' | 'miss'
+      subStage: 'arc',  // 'arc' | 'bankDrop' | 'fallThrough' | 'bounceOut'
+      vx: 0,
+      vy: 0,
+      scored: false,
+      trail: [],
+      scale: 1,
+      behindRim: false
+    },
+
+    // 视觉特效
+    particles: [],
+    popups: [],
+    crowdCheer: 0,
+    screenFlash: 0,
+    screenFlashColor: '#FFD23F',
+    firstTapHintAlpha: 1,
+    clock: 0
+  };
+
+  // 静音按钮点击区域（位于左上安全区，紧挨标题右侧）
+  const MUTE_BTN = { x: 280, y: 46, w: 46, h: 46 };
+  // 结算面板“再来一局”按钮区域（位于安全区内）
+  const RESTART_BTN = { x: 112, y: 785, w: 380, h: 86 };
+
+  // =========================================================================
+  // 5. 核心玩法逻辑：甜点刷新、难度递增、投篮结算
+  // =========================================================================
+  function pickRandom(arr) {
+    return arr[Math.floor(Math.random() * arr.length)];
+  }
+
+  function showQuote(text, type) {
+    state.whale.quote = text;
+    state.whale.quoteType = type;
+    state.whale.quoteTimer = 1.65;
+  }
+
+  function refreshShotParams() {
+    const m = state.meter;
+    const s = state.streak;
+
+    // 甜点区宽度与力量条速度随连进动态调整（连进 >= 4 明显提速收窄）
+    if (s >= 4) {
+      const extra = Math.min(s - 3, 7);
+      m.sweetHalf = Math.max(0.056, 0.095 - extra * 0.0055);
+      m.bankMargin = Math.max(0.044, 0.065 - extra * 0.003);
+      m.speed = Math.min(1.95, 1.18 + extra * 0.11);
+      state.hoop.moveAmp = Math.min(125, 58 + extra * 11);
+      state.hoop.moveSpeed = Math.min(2.6, 1.35 + extra * 0.17);
+    } else if (s === 3) {
+      m.sweetHalf = 0.088;
+      m.bankMargin = 0.062;
+      m.speed = 1.15;
+      state.hoop.moveAmp = 0;
+      state.hoop.moveSpeed = 0;
+    } else {
+      m.sweetHalf = 0.096;
+      m.bankMargin = 0.066;
+      m.speed = 1.02 + s * 0.05;
+      state.hoop.moveAmp = 0;
+      state.hoop.moveSpeed = 0;
+    }
+
+    // 绿色甜点区每球随机位置（留边距防止贴边）
+    const margin = m.sweetHalf + m.bankMargin + 0.06;
+    m.sweetCenter = margin + Math.random() * (1 - margin * 2);
+    m.lockedVal = null;
+  }
+
+  function resetGame(startImmediately) {
+    state.phase = startImmediately ? 'playing' : 'ready';
+    state.timeLeft = ROUND_SECONDS;
+    state.lastWholeSec = ROUND_SECONDS;
+    state.score = 0;
+    state.newBest = false;
+    state.shots = 0;
+    state.made = 0;
+    state.streak = 0;
+    state.maxStreak = 0;
+
+    state.hoop.x = state.hoop.baseX;
+    state.hoop.movePhase = 0;
+    state.hoop.moveAmp = 0;
+    state.hoop.shakeTimer = 0;
+    state.hoop.netWave = 0;
+    state.hoop.boardFlash = 0;
+
+    state.whale.anim = 'idle';
+    state.whale.animTimer = 0;
+    state.whale.jumpY = 0;
+    state.whale.bellyJiggle = 0;
+    state.whale.quote = '';
+    state.whale.quoteTimer = 0;
+
+    state.ball.active = false;
+    state.ball.trail = [];
+    state.particles = [];
+    state.popups = [];
+    state.crowdCheer = 0;
+    state.firstTapHintAlpha = startImmediately ? 0 : 1;
+
+    state.meter.val = 0.18;
+    state.meter.dir = 1;
+    refreshShotParams();
+  }
+
+  function spawnParticles(x, y, type, count) {
+    const confettiColors = ['#FFD23F', '#4FA8E8', '#FF5E7E', '#6DFF9C', '#FFFFFF'];
+    for (let i = 0; i < count; i++) {
+      const ang = Math.random() * Math.PI * 2;
+      const spd = type === 'fire' ? (50 + Math.random() * 140) : (120 + Math.random() * 300);
+      state.particles.push({
+        x,
+        y,
+        vx: Math.cos(ang) * spd,
+        vy: type === 'fire' ? (-100 - Math.random() * 180) : (Math.sin(ang) * spd - 140),
+        size: type === 'confetti' ? (6 + Math.random() * 7) : (4 + Math.random() * 6),
+        color: type === 'fire'
+          ? (Math.random() < 0.5 ? '#FFD23F' : '#FF5722')
+          : type === 'spark'
+            ? '#FFE082'
+            : confettiColors[i % confettiColors.length],
+        life: 0.55 + Math.random() * 0.5,
+        maxLife: 1.05,
+        rot: Math.random() * Math.PI * 2,
+        vrot: (Math.random() - 0.5) * 12,
+        kind: type
+      });
+    }
+  }
+
+  function addPopup(x, y, text, color, size) {
+    state.popups.push({
+      x,
+      y,
+      text,
+      color,
+      size: size || 44,
+      life: 0.95,
+      maxLife: 0.95
+    });
+  }
+
+  function fireShot() {
+    if (state.ball.active) return;
+
+    if (state.phase === 'ready') {
+      state.phase = 'playing';
+      state.firstTapHintAlpha = 0;
+    }
+    if (state.phase !== 'playing') return;
+
+    const m = state.meter;
+    m.lockedVal = m.val;
+    state.shots += 1;
+
+    const delta = m.val - m.sweetCenter;
+    const absDelta = Math.abs(delta);
+
+    let outcome = 'miss';
+    if (absDelta <= m.sweetHalf) {
+      outcome = 'swish';
+    } else if (absDelta <= m.sweetHalf + m.bankMargin) {
+      outcome = 'bank';
+    }
+
+    // 预测到达篮筐时刻篮筐的 X 坐标（移动篮筐时确保甜点出手必进！）
+    const flightDur = outcome === 'bank' ? 0.54 : 0.62;
+    let predictedHoopX = state.hoop.x;
+    if (state.hoop.moveAmp > 0) {
+      const futurePhase = state.hoop.movePhase + state.hoop.moveSpeed * flightDur;
+      predictedHoopX = state.hoop.baseX + Math.sin(futurePhase) * state.hoop.moveAmp;
+    }
+
+    const b = state.ball;
+    b.active = true;
+    b.t = 0;
+    b.duration = flightDur;
+    b.startX = state.whale.x + 8;
+    b.startY = state.whale.y - 115;
+    b.x = b.startX;
+    b.y = b.startY;
+    b.rot = 0;
+    b.spin = outcome === 'swish' ? -13 : -9;
+    b.outcome = outcome;
+    b.subStage = 'arc';
+    b.scored = false;
+    b.trail = [];
+    b.behindRim = false;
+
+    if (outcome === 'swish') {
+      b.targetX = predictedHoopX;
+      b.targetY = state.hoop.y - 4;
+      b.peakY = 135;
+    } else if (outcome === 'bank') {
+      // 擦板：先打在篮板偏上位置，再折入篮筐
+      const side = delta >= 0 ? 1 : -1;
+      b.targetX = predictedHoopX + side * 26;
+      b.targetY = state.hoop.y - 54;
+      b.peakY = 148;
+    } else {
+      // 打铁：偏离程度与落点偏差严格成正比
+      const sign = delta >= 0 ? 1 : -1;
+      const excess = Math.min(0.42, absDelta - (m.sweetHalf + m.bankMargin));
+      const offsetX = sign * (52 + excess * 260);
+      b.targetX = predictedHoopX + offsetX;
+      b.targetY = state.hoop.y + (delta < 0 ? 14 : -18);
+      b.peakY = delta < 0 ? 220 : 108;
+    }
+
+    // 触发大肥鲸出手真实动作
+    state.whale.anim = 'shoot';
+    state.whale.animTimer = 0.42;
+    AudioEngine.playShoot();
+  }
+
+  function applyScore(type) {
+    state.made += 1;
+    state.streak += 1;
+    if (state.streak > state.maxStreak) state.maxStreak = state.streak;
+
+    const basePts = type === 'swish' ? 3 : 2;
+    const bonus = state.streak >= 3 ? 1 : 0;
+    const totalPts = basePts + bonus;
+    state.score += totalPts;
+
+    if (state.score > state.best) {
+      state.best = state.score;
+      state.newBest = true;
+      saveBest(state.best);
+    }
+
+    // 篮网形变、观众欢呼、角色庆祝动画
+    state.hoop.netWave = 1.0;
+    state.hoop.netDir = type === 'swish' ? 1 : -1;
+    state.crowdCheer = 1.0;
+
+    state.whale.anim = 'celebrate';
+    state.whale.animTimer = 0.85;
+    state.whale.bellyJiggle = 1.0;
+
+    if (type === 'swish') {
+      AudioEngine.playSwish(state.streak);
+      spawnParticles(state.hoop.x, state.hoop.y + 12, 'confetti', state.streak >= 3 ? 34 : 22);
+      if (state.streak >= 3) {
+        spawnParticles(state.hoop.x, state.hoop.y, 'fire', 18);
+      }
+      state.screenFlash = 0.22;
+      state.screenFlashColor = '#FFD23F';
+      const label = bonus > 0 ? `+${totalPts} 空心🔥` : `+${totalPts} 空心!`;
+      addPopup(state.hoop.x, state.hoop.y - 36, label, COLORS.signalYellow, 46);
+      showQuote(state.streak >= 3 ? pickRandom(QUOTES.streak) : pickRandom(QUOTES.swish), 'good');
+    } else {
+      AudioEngine.playBank();
+      spawnParticles(state.hoop.x, state.hoop.y + 10, 'confetti', 16);
+      const label = bonus > 0 ? `+${totalPts} 擦板🔥` : `+${totalPts} 擦板!`;
+      addPopup(state.hoop.x, state.hoop.y - 34, label, '#7EC4F7', 42);
+      showQuote(pickRandom(QUOTES.bank), 'good');
+    }
+  }
+
+  function applyMiss() {
+    state.streak = 0;
+    state.hoop.shakeTimer = 0.28;
+    state.whale.anim = 'miss';
+    state.whale.animTimer = 0.78;
+    AudioEngine.playMiss();
+    spawnParticles(state.ball.x, state.ball.y, 'spark', 10);
+    addPopup(state.ball.x, state.ball.y - 26, '打铁!', '#FF7A70', 38);
+    showQuote(pickRandom(QUOTES.miss), 'miss');
+  }
+
+  function getTitle(score) {
+    if (score >= 36) return { name: '抽象球王', badge: '👑', desc: '全网球场最靓的大肥鲸！' };
+    if (score >= 26) return { name: '大肥鲸本鲸', badge: '🐳', desc: '手感滚烫，吃饱了就是准！' };
+    if (score >= 16) return { name: '手感不错', badge: '🔥', desc: '离球王只差几波连进！' };
+    return { name: '摆烂选手', badge: '🐟', desc: '球去吃饭了，再来一局找回场子！' };
+  }
+
+  // =========================================================================
+  // 6. 单击输入处理（全程纯单击，杜绝长按/拖动/双击冲突）
+  // =========================================================================
+  function getCanvasPoint(e) {
+    const rect = canvas.getBoundingClientRect();
+    return {
+      x: (e.clientX - rect.left) / viewScale,
+      y: (e.clientY - rect.top) / viewScale
+    };
+  }
+
+  function hitRect(pt, r) {
+    return pt.x >= r.x && pt.x <= r.x + r.w && pt.y >= r.y && pt.y <= r.y + r.h;
+  }
+
+  canvas.addEventListener('pointerdown', (e) => {
+    if (e.isPrimary === false) return; // 拒绝多指误触
+    e.preventDefault();
+    AudioEngine.unlock();
+
+    const pt = getCanvasPoint(e);
+
+    // 静音按钮
+    if (hitRect(pt, MUTE_BTN)) {
+      AudioEngine.muted = !AudioEngine.muted;
+      return;
+    }
+
+    if (state.phase === 'gameover') {
+      if (performance.now() < state.gameoverLockUntil) return;
+      // 结算状态单击按钮或任意区域均可直接开新一局
+      if (hitRect(pt, RESTART_BTN) || pt.x < SAFE_RIGHT) {
+        resetGame(true);
+      }
+      return;
+    }
+
+    fireShot();
+  }, { passive: false });
+
+  // 切后台自动暂停保护，回来不丢进度
+  document.addEventListener('visibilitychange', () => {
+    state.paused = document.hidden;
+    if (document.hidden && AudioEngine.ctx && AudioEngine.ctx.state === 'running') {
+      AudioEngine.ctx.suspend().catch(() => {});
+    } else if (!document.hidden && AudioEngine.ctx && AudioEngine.ctx.state === 'suspended' && !AudioEngine.muted) {
+      AudioEngine.ctx.resume().catch(() => {});
+    }
+  });
+  window.addEventListener('blur', () => { state.paused = true; });
+  window.addEventListener('focus', () => { state.paused = false; });
+
+  // 键盘空格仅方便 PC 桌面调试，不影响手机单击
+  window.addEventListener('keydown', (e) => {
+    if (e.code === 'Space' && !e.repeat) {
+      e.preventDefault();
+      AudioEngine.unlock();
+      if (state.phase === 'gameover') {
+        if (performance.now() >= state.gameoverLockUntil) resetGame(true);
+      } else {
+        fireShot();
+      }
+    }
+  });
+
+  // =========================================================================
+  // 7. 主更新逻辑（固定步长钳制，防切后台大跳帧）
+  // =========================================================================
+  function update(dt) {
+    if (state.paused) return;
+    state.clock += dt;
+
+    // 倒计时
+    if (state.phase === 'playing') {
+      state.timeLeft -= dt;
+      if (state.timeLeft <= 0) {
+        state.timeLeft = 0;
+        state.phase = 'gameover';
+        state.gameoverLockUntil = performance.now() + 420;
+        AudioEngine.playFinish();
+      } else {
+        const whole = Math.ceil(state.timeLeft);
+        if (whole < state.lastWholeSec) {
+          state.lastWholeSec = whole;
+          if (whole <= 10) {
+            AudioEngine.playTick(whole <= 5);
+          }
+        }
+      }
+    }
+
+    // 篮筐移动与震动衰减
+    if (state.hoop.moveAmp > 0 && state.phase !== 'gameover') {
+      state.hoop.movePhase += state.hoop.moveSpeed * dt;
+      state.hoop.x = state.hoop.baseX + Math.sin(state.hoop.movePhase) * state.hoop.moveAmp;
+    } else {
+      state.hoop.x += (state.hoop.baseX - state.hoop.x) * Math.min(1, dt * 6);
+    }
+    if (state.hoop.shakeTimer > 0) state.hoop.shakeTimer = Math.max(0, state.hoop.shakeTimer - dt);
+    if (state.hoop.boardFlash > 0) state.hoop.boardFlash = Math.max(0, state.hoop.boardFlash - dt * 3);
+    if (state.hoop.netWave > 0) state.hoop.netWave = Math.max(0, state.hoop.netWave - dt * 1.9);
+
+    // 力量条自动往复（球飞行时锁定当前位置，落地后刷新）
+    if (state.phase !== 'gameover' && !state.ball.active) {
+      const m = state.meter;
+      m.val += m.dir * m.speed * dt;
+      if (m.val >= 1) {
+        m.val = 1;
+        m.dir = -1;
+      } else if (m.val <= 0) {
+        m.val = 0;
+        m.dir = 1;
+      }
+    }
+
+    // 连进 >= 3 篮筐持续冒小火花
+    if (state.streak >= 3 && state.phase === 'playing' && Math.random() < dt * 14) {
+      state.particles.push({
+        x: state.hoop.x + (Math.random() - 0.5) * 96,
+        y: state.hoop.y + (Math.random() - 0.5) * 14,
+        vx: (Math.random() - 0.5) * 35,
+        vy: -70 - Math.random() * 90,
+        size: 4 + Math.random() * 5,
+        color: Math.random() < 0.55 ? '#FFD23F' : '#FF5722',
+        life: 0.4 + Math.random() * 0.3,
+        maxLife: 0.7,
+        rot: 0,
+        vrot: 0,
+        kind: 'fire'
+      });
+    }
+
+    // 篮球轨迹与分段物理
+    const b = state.ball;
+    if (b.active) {
+      b.rot += b.spin * dt;
+
+      // 拖尾记录
+      b.trail.push({ x: b.x, y: b.y, r: b.r * b.scale });
+      if (b.trail.length > 10) b.trail.shift();
+
+      if (b.subStage === 'arc') {
+        b.t += dt / b.duration;
+        const t = Math.min(1, b.t);
+        // 二次贝塞尔抛物线（保证精确命中目标点）
+        const ctrlX = (b.startX + b.targetX) * 0.5;
+        const ctrlY = b.peakY * 2 - 0.5 * (b.startY + b.targetY);
+        const omt = 1 - t;
+        b.x = omt * omt * b.startX + 2 * omt * t * ctrlX + t * t * b.targetX;
+        b.y = omt * omt * b.startY + 2 * omt * t * ctrlY + t * t * b.targetY;
+        // 透视缩放：近大远小
+        b.scale = 1.0 - t * 0.24;
+
+        if (t >= 1) {
+          if (b.outcome === 'swish') {
+            b.subStage = 'fallThrough';
+            b.behindRim = true;
+            b.vx = (state.hoop.x - b.x) * 2;
+            b.vy = 260;
+            applyScore('swish');
+          } else if (b.outcome === 'bank') {
+            b.subStage = 'bankDrop';
+            b.t = 0;
+            b.startX = b.x;
+            b.startY = b.y;
+            state.hoop.boardFlash = 1.0;
+            spawnParticles(b.x, b.y, 'spark', 7);
+          } else {
+            b.subStage = 'bounceOut';
+            const bounceSide = b.x >= state.hoop.x ? 1 : -1;
+            b.vx = bounceSide * (180 + Math.random() * 110);
+            b.vy = -260 - Math.random() * 80;
+            b.spin = bounceSide * 10;
+            applyMiss();
+          }
+        }
+      } else if (b.subStage === 'bankDrop') {
+        b.t += dt / 0.16;
+        const t = Math.min(1, b.t);
+        b.x = b.startX + (state.hoop.x - b.startX) * t;
+        b.y = b.startY + (state.hoop.y - b.startY) * t * t;
+        b.scale = 0.76;
+        if (t >= 1) {
+          b.subStage = 'fallThrough';
+          b.behindRim = true;
+          b.vx = 0;
+          b.vy = 280;
+          applyScore('bank');
+        }
+      } else if (b.subStage === 'fallThrough') {
+        b.vy += 1280 * dt;
+        b.x += b.vx * dt;
+        b.y += b.vy * dt;
+        if (b.y > 575) {
+          b.active = false;
+          if (state.phase === 'playing') refreshShotParams();
+        }
+      } else if (b.subStage === 'bounceOut') {
+        b.vy += 1450 * dt;
+        b.x += b.vx * dt;
+        b.y += b.vy * dt;
+        if (b.y > 680 || b.x < -60 || b.x > W + 60) {
+          b.active = false;
+          if (state.phase === 'playing') refreshShotParams();
+        }
+      }
+    }
+
+    // 大肥鲸角色动画状态机
+    const w = state.whale;
+    w.breathPhase += dt * (state.streak >= 3 ? 5.2 : 3.2);
+    if (w.animTimer > 0) {
+      w.animTimer -= dt;
+      if (w.anim === 'celebrate') {
+        const p = 1 - Math.max(0, w.animTimer) / 0.85;
+        w.jumpY = -Math.sin(p * Math.PI) * 58;
+      } else {
+        w.jumpY = 0;
+      }
+      if (w.animTimer <= 0) {
+        w.anim = 'idle';
+        w.jumpY = 0;
+      }
+    }
+    if (w.bellyJiggle > 0) w.bellyJiggle = Math.max(0, w.bellyJiggle - dt * 1.6);
+    if (w.quoteTimer > 0) w.quoteTimer = Math.max(0, w.quoteTimer - dt);
+
+    // 眼睛视线实时追踪篮球或篮筐
+    const lookTargetX = b.active ? b.x : state.hoop.x;
+    const lookTargetY = b.active ? b.y : state.hoop.y;
+    const dx = lookTargetX - w.x;
+    const dy = lookTargetY - (w.y - 40);
+    const len = Math.hypot(dx, dy) || 1;
+    w.eyeLookX += ((dx / len) - w.eyeLookX) * Math.min(1, dt * 12);
+    w.eyeLookY += ((dy / len) - w.eyeLookY) * Math.min(1, dt * 12);
+
+    // 观众与闪烁衰减
+    if (state.crowdCheer > 0) state.crowdCheer = Math.max(0, state.crowdCheer - dt * 1.1);
+    if (state.screenFlash > 0) state.screenFlash = Math.max(0, state.screenFlash - dt * 1.8);
+
+    // 粒子更新
+    for (let i = state.particles.length - 1; i >= 0; i--) {
+      const p = state.particles[i];
+      p.life -= dt;
+      if (p.life <= 0) {
+        state.particles.splice(i, 1);
+        continue;
+      }
+      if (p.kind !== 'fire') p.vy += 680 * dt;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.rot += p.vrot * dt;
+    }
+
+    // 飘字更新
+    for (let i = state.popups.length - 1; i >= 0; i--) {
+      const pop = state.popups[i];
+      pop.life -= dt;
+      pop.y -= 68 * dt;
+      if (pop.life <= 0) state.popups.splice(i, 1);
+    }
+  }
+
+  // =========================================================================
+  // 8. 渲染系统（球场纵深、篮筐与弹性篮网、大肥鲸骨骼动画、安全区 HUD）
+  // =========================================================================
+  function roundRect(c, x, y, w, h, r) {
+    c.beginPath();
+    c.moveTo(x + r, y);
+    c.arcTo(x + w, y, x + w, y + h, r);
+    c.arcTo(x + w, y + h, x, y + h, r);
+    c.arcTo(x, y + h, x, y, r);
+    c.arcTo(x, y, x + w, y, r);
+    c.closePath();
+  }
+
+  function drawArena() {
+    // 1. 球馆穹顶深蓝背景
+    const bg = ctx.createLinearGradient(0, 0, 0, H);
+    bg.addColorStop(0, '#071730');
+    bg.addColorStop(0.38, COLORS.courtDeep);
+    bg.addColorStop(0.55, '#194985');
+    bg.addColorStop(1, '#0D2950');
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, W, H);
+
+    // 2. 顶部聚光灯光束（连进 >= 3 变暖金）
+    const beamColor = state.streak >= 3 ? 'rgba(255, 210, 63, 0.12)' : 'rgba(126, 196, 247, 0.09)';
+    ctx.save();
+    [130, 340, 540].forEach((bx, idx) => {
+      ctx.beginPath();
+      ctx.moveTo(bx - 16, 0);
+      ctx.lineTo(bx + 16, 0);
+      ctx.lineTo(bx + (idx - 1) * 90 + 145, 620);
+      ctx.lineTo(bx + (idx - 1) * 90 - 145, 620);
+      ctx.closePath();
+      ctx.fillStyle = beamColor;
+      ctx.fill();
+    });
+    ctx.restore();
+
+    // 3. 看台层级与观众剪影（进球时跳动欢呼）
+    ctx.fillStyle = '#0B2346';
+    ctx.fillRect(0, 425, W, 110);
+    ctx.fillStyle = '#10315E';
+    ctx.fillRect(0, 468, W, 72);
+
+    crowd.forEach((p) => {
+      const jump = state.crowdCheer > 0
+        ? Math.abs(Math.sin(state.clock * 14 + p.phase)) * 18 * state.crowdCheer
+        : Math.sin(state.clock * 1.8 + p.phase) * 2;
+      const py = p.y - jump;
+      ctx.fillStyle = p.hue;
+      // 身体
+      ctx.beginPath();
+      ctx.ellipse(p.x, py + 22, p.r * 1.15, p.r * 1.2, 0, Math.PI, 0);
+      ctx.fill();
+      // 头
+      ctx.beginPath();
+      ctx.arc(p.x, py, p.r * 0.68, 0, Math.PI * 2);
+      ctx.fill();
+    });
+
+    // 场地护栏横带
+    ctx.fillStyle = '#0A1E3B';
+    ctx.fillRect(0, 520, W, 24);
+    ctx.fillStyle = state.streak >= 3 ? COLORS.signalYellow : '#2F6FB3';
+    ctx.fillRect(0, 524, W, 5);
+
+    // 4. 透视木质球场地板
+    const floorGrad = ctx.createLinearGradient(0, 544, 0, H);
+    floorGrad.addColorStop(0, '#B8783A');
+    floorGrad.addColorStop(0.42, COLORS.floorWood);
+    floorGrad.addColorStop(1, '#8D5524');
+    ctx.fillStyle = floorGrad;
+    ctx.fillRect(0, 544, W, H - 544);
+
+    // 地板透视木纹线
+    ctx.strokeStyle = 'rgba(70, 35, 10, 0.16)';
+    ctx.lineWidth = 2;
+    for (let i = -5; i <= 5; i++) {
+      ctx.beginPath();
+      ctx.moveTo(W * 0.47 + i * 54, 544);
+      ctx.lineTo(W * 0.47 + i * 168, H);
+      ctx.stroke();
+    }
+
+    // 罚球禁区（深蓝油漆区 + 白色标线）
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(215, 544);
+    ctx.lineTo(455, 544);
+    ctx.lineTo(520, 790);
+    ctx.lineTo(150, 790);
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(18, 58, 109, 0.55)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(234, 246, 255, 0.72)';
+    ctx.lineWidth = 5;
+    ctx.stroke();
+
+    // 罚球弧线
+    ctx.beginPath();
+    ctx.ellipse(335, 790, 145, 42, 0, 0, Math.PI);
+    ctx.stroke();
+
+    // 三分线大弧
+    ctx.beginPath();
+    ctx.ellipse(335, 650, 330, 260, 0, 0.08 * Math.PI, 0.92 * Math.PI);
+    ctx.strokeStyle = 'rgba(234, 246, 255, 0.48)';
+    ctx.lineWidth = 5;
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawHoopBack() {
+    const h = state.hoop;
+    const shakeX = h.shakeTimer > 0 ? Math.sin(state.clock * 55) * 7 * (h.shakeTimer / 0.28) : 0;
+    const hx = h.x + shakeX;
+    const hy = h.y;
+
+    ctx.save();
+
+    // 篮球架立柱
+    ctx.fillStyle = '#1B3A63';
+    ctx.strokeStyle = COLORS.ink;
+    ctx.lineWidth = 4;
+    ctx.fillRect(hx - 14, hy + 20, 28, 174);
+    ctx.strokeRect(hx - 14, hy + 20, 28, 174);
+
+    // 篮板阴影
+    roundRect(ctx, hx - 102, hy - 140, 204, 148, 14);
+    ctx.fillStyle = 'rgba(8, 20, 42, 0.35)';
+    ctx.fill();
+
+    // 透明有机玻璃篮板
+    roundRect(ctx, hx - 104, hy - 146, 208, 148, 14);
+    ctx.fillStyle = h.boardFlash > 0 ? 'rgba(255, 248, 220, 0.96)' : 'rgba(234, 246, 255, 0.9)';
+    ctx.fill();
+    ctx.lineWidth = 6;
+    ctx.strokeStyle = COLORS.ink;
+    ctx.stroke();
+
+    // 篮板内部蓝色边框与红色瞄准方框
+    roundRect(ctx, hx - 94, hy - 136, 188, 128, 8);
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = '#7AA9D6';
+    ctx.stroke();
+
+    ctx.strokeStyle = COLORS.hoopRed;
+    ctx.lineWidth = 6;
+    ctx.strokeRect(hx - 40, hy - 74, 80, 58);
+
+    // 篮筐后半圆环
+    ctx.beginPath();
+    ctx.ellipse(hx, hy, h.rimRadius, 12, 0, Math.PI, Math.PI * 2);
+    ctx.lineWidth = 9;
+    ctx.strokeStyle = '#C9241B';
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
+  function drawHoopFrontAndNet() {
+    const h = state.hoop;
+    const shakeX = h.shakeTimer > 0 ? Math.sin(state.clock * 55) * 7 * (h.shakeTimer / 0.28) : 0;
+    const hx = h.x + shakeX;
+    const hy = h.y;
+
+    ctx.save();
+
+    // 弹性篮网（随 netWave 做波浪摆动和扩张）
+    const wave = Math.sin(state.clock * 22) * h.netWave;
+    const topW = h.rimRadius - 4;
+    const botW = h.rimRadius * 0.56 + h.netWave * 10;
+    const netH = 74 + Math.abs(wave) * 8;
+    const sway = wave * 16 * (h.netDir || 1);
+
+    ctx.strokeStyle = 'rgba(245, 251, 255, 0.92)';
+    ctx.lineWidth = 3.2;
+    ctx.lineCap = 'round';
+
+    const cols = 7;
+    for (let i = 0; i <= cols; i++) {
+      const f = i / cols;
+      const xTop = hx - topW + f * topW * 2;
+      const xBot = hx - botW + f * botW * 2 + sway;
+      const midX = (xTop + xBot) * 0.5 + sway * 0.4;
+      const midY = hy + netH * 0.52;
+      ctx.beginPath();
+      ctx.moveTo(xTop, hy + 4);
+      ctx.quadraticCurveTo(midX, midY, xBot, hy + netH);
+      ctx.stroke();
+    }
+
+    // 交叉网格线
+    for (let r = 1; r <= 3; r++) {
+      const rf = r / 4;
+      const yRow = hy + 6 + netH * rf;
+      const halfW = topW + (botW - topW) * rf;
+      const rowSway = sway * rf;
+      ctx.beginPath();
+      ctx.moveTo(hx - halfW + rowSway, yRow);
+      ctx.quadraticCurveTo(hx + rowSway * 1.1, yRow + 10, hx + halfW + rowSway, yRow);
+      ctx.stroke();
+    }
+
+    // 篮筐前半圆环（鲜艳篮筐红 + 黑色外描边）
+    ctx.beginPath();
+    ctx.ellipse(hx, hy, h.rimRadius, 12, 0, 0, Math.PI);
+    ctx.lineWidth = 12;
+    ctx.strokeStyle = COLORS.ink;
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.ellipse(hx, hy, h.rimRadius, 12, 0, 0, Math.PI);
+    ctx.lineWidth = 7.5;
+    ctx.strokeStyle = COLORS.hoopRed;
+    ctx.stroke();
+
+    // 连进 >= 4 时在篮筐顶部画左右移动箭头指示器
+    if (h.moveAmp > 0) {
+      ctx.fillStyle = COLORS.signalYellow;
+      ctx.font = 'bold 20px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('◀ 移动篮筐 ▶', hx, hy - 156);
+    }
+
+    ctx.restore();
+  }
+
+  function drawBasketball(x, y, r, rot, scale) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(scale, scale);
+
+    // 连进火焰光环
+    if (state.streak >= 3 && state.ball.active) {
+      const glow = ctx.createRadialGradient(0, 0, r * 0.6, 0, 0, r * 1.7);
+      glow.addColorStop(0, 'rgba(255, 210, 63, 0.75)');
+      glow.addColorStop(0.55, 'rgba(255, 87, 34, 0.4)');
+      glow.addColorStop(1, 'rgba(255, 87, 34, 0)');
+      ctx.fillStyle = glow;
+      ctx.beginPath();
+      ctx.arc(0, 0, r * 1.7, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.rotate(rot);
+
+    // 球体渐变
+    const g = ctx.createRadialGradient(-r * 0.3, -r * 0.3, r * 0.15, 0, 0, r);
+    g.addColorStop(0, '#FFA33E');
+    g.addColorStop(0.65, '#EA6A1F');
+    g.addColorStop(1, '#B3430B');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(0, 0, r, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 球体筋线
+    ctx.strokeStyle = COLORS.ink;
+    ctx.lineWidth = 3.2;
+    ctx.beginPath();
+    ctx.arc(0, 0, r, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(-r, 0);
+    ctx.lineTo(r, 0);
+    ctx.moveTo(0, -r);
+    ctx.lineTo(0, r);
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(-r * 0.75, 0, r * 0.68, -0.85, 0.85);
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(r * 0.75, 0, r * 0.68, Math.PI - 0.85, Math.PI + 0.85);
+    ctx.stroke();
+
+    // 卡通高光点
+    ctx.fillStyle = 'rgba(255,255,255,0.38)';
+    ctx.beginPath();
+    ctx.ellipse(-r * 0.34, -r * 0.36, r * 0.24, r * 0.13, -0.6, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.restore();
+  }
+
+  function drawBallTrail() {
+    const b = state.ball;
+    if (!b.active || b.trail.length < 2) return;
+    const isFire = state.streak >= 3;
+    for (let i = 0; i < b.trail.length - 1; i++) {
+      const pt = b.trail[i];
+      const f = (i + 1) / b.trail.length;
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, pt.r * (0.28 + f * 0.5), 0, Math.PI * 2);
+      ctx.fillStyle = isFire
+        ? `rgba(255, ${Math.round(90 + f * 120)}, 30, ${f * 0.42})`
+        : `rgba(255, 210, 63, ${f * 0.25})`;
+      ctx.fill();
+    }
+  }
+
+  // =========================================================================
+  // 原创 Q 版大肥鲸角色（本地高精度透明精灵 + 脚底锚点真实骨骼挤压/跳跃动画）
+  // =========================================================================
+  function drawWhale() {
+    const w = state.whale;
+    const t = w.breathPhase;
+    const footY = w.y + 92;
+
+    // 根据动画状态计算真实变形与姿态
+    let scaleX = 1 + Math.sin(t) * 0.022;
+    let scaleY = 1 - Math.sin(t) * 0.022;
+    let bodyTilt = Math.sin(t * 0.75) * 0.028;
+    let jumpOffset = w.jumpY;
+
+    if (w.anim === 'shoot') {
+      const p = 1 - Math.max(0, w.animTimer) / 0.42;
+      if (p < 0.28) {
+        // 蓄力微蹲压缩
+        const q = p / 0.28;
+        scaleX = 1 + q * 0.11;
+        scaleY = 1 - q * 0.11;
+        bodyTilt = -0.04 * q;
+      } else {
+        // 向上抛射起跳拉伸
+        const q = Math.sin(((p - 0.28) / 0.72) * Math.PI);
+        scaleX = 1 - q * 0.08;
+        scaleY = 1 + q * 0.11;
+        bodyTilt = -0.06 * q;
+        jumpOffset = -q * 36;
+      }
+    } else if (w.anim === 'celebrate') {
+      const p = 1 - Math.max(0, w.animTimer) / 0.85;
+      const bounce = Math.sin(p * Math.PI * 3);
+      scaleX = 1 - bounce * 0.07;
+      scaleY = 1 + bounce * 0.08;
+      bodyTilt = Math.sin(p * Math.PI * 4) * 0.08;
+    } else if (w.anim === 'miss') {
+      const p = 1 - Math.max(0, w.animTimer) / 0.78;
+      const slump = Math.sin(p * Math.PI);
+      scaleX = 1 + slump * 0.09;
+      scaleY = 1 - slump * 0.1;
+      bodyTilt = 0.05 * slump;
+    }
+
+    // 地面投影（随跳起变小变淡）
+    const shadowScale = Math.max(0.62, 1 + jumpOffset / 150);
+    ctx.save();
+    ctx.fillStyle = 'rgba(8, 20, 42, 0.36)';
+    ctx.beginPath();
+    ctx.ellipse(w.x, footY + 4, 88 * shadowScale, 22 * shadowScale, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    // 选择当前状态对应的 Q 版精灵（出手后球在飞且未出结果前保持 shoot 姿态）
+    const spriteKey = w.anim !== 'idle'
+      ? w.anim
+      : (state.ball.active ? 'shoot' : 'idle');
+    const sprite = getReadySprite(spriteKey) || getReadySprite('idle');
+
+    // 连进 >= 3 脚底火焰光环
+    if (state.streak >= 3 && state.phase === 'playing') {
+      ctx.save();
+      const aura = ctx.createRadialGradient(w.x, footY - 90, 20, w.x, footY - 90, 155);
+      aura.addColorStop(0, 'rgba(255, 210, 63, 0.36)');
+      aura.addColorStop(0.6, 'rgba(255, 87, 34, 0.16)');
+      aura.addColorStop(1, 'rgba(255, 87, 34, 0)');
+      ctx.fillStyle = aura;
+      ctx.beginPath();
+      ctx.arc(w.x, footY - 90, 155, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    ctx.save();
+    ctx.translate(w.x, footY + jumpOffset);
+    ctx.rotate(bodyTilt);
+    ctx.scale(scaleX, scaleY);
+
+    if (sprite) {
+      const drawSize = 276;
+      ctx.drawImage(sprite, -drawSize / 2, -drawSize + 8, drawSize, drawSize);
+    } else {
+      // 极速矢量兜底（仅在图片解码前 1 帧生效）
+      ctx.fillStyle = COLORS.whaleBlue;
+      ctx.strokeStyle = COLORS.ink;
+      ctx.lineWidth = 6;
+      ctx.beginPath();
+      ctx.arc(0, -110, 82, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    // 头顶「思考中 ···」小点（打铁时变灰，强化梗味与状态反馈）
+    const isThinkingGray = w.anim === 'miss';
+    [-22, 0, 22].forEach((ox, idx) => {
+      const pulse = isThinkingGray ? 0 : Math.max(0, Math.sin(state.clock * 6 - idx * 1.1));
+      const dotR = 5.5 + pulse * 2.4;
+      const dotY = -278 - pulse * 7;
+      ctx.fillStyle = isThinkingGray ? '#8A9BB0' : (state.streak >= 3 ? COLORS.signalYellow : COLORS.bellyWhite);
+      ctx.strokeStyle = COLORS.ink;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(ox, dotY, dotR, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    });
+
+    ctx.restore();
+
+    // 漫画台词气泡（位于角色正上方安全区内）
+    if (w.quoteTimer > 0 && w.quote) {
+      const alpha = Math.min(1, w.quoteTimer * 2.5);
+      const popScale = w.quoteTimer > 1.5 ? 0.75 + (1.65 - w.quoteTimer) / 0.15 * 0.25 : 1;
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.translate(w.x, footY - 332);
+      ctx.scale(popScale, popScale);
+
+      ctx.font = 'bold 26px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif';
+      const tw = ctx.measureText(w.quote).width;
+      const bw = Math.max(150, tw + 40);
+      const bh = 54;
+      const bx = -bw / 2;
+      const by = -bh / 2;
+
+      roundRect(ctx, bx, by, bw, bh, 22);
+      ctx.fillStyle = w.quoteType === 'miss' ? '#FFF0F0' : '#FFFDF2';
+      ctx.fill();
+      ctx.lineWidth = 4.5;
+      ctx.strokeStyle = COLORS.ink;
+      ctx.stroke();
+
+      // 气泡小尾巴
+      ctx.beginPath();
+      ctx.moveTo(-10, by + bh - 2);
+      ctx.lineTo(4, by + bh + 15);
+      ctx.lineTo(14, by + bh - 2);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = COLORS.ink;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(w.quote, 0, 1);
+      ctx.restore();
+    }
+  }
+
+  // =========================================================================
+  // 9. 力量条与首屏引导（严格在安全区内）
+  // =========================================================================
+  function drawPowerMeter() {
+    const m = state.meter;
+    ctx.save();
+
+    // 底部卡片底板
+    roundRect(ctx, m.x - 12, m.y - 14, m.w + 24, m.h + 28, 26);
+    ctx.fillStyle = 'rgba(7, 21, 43, 0.78)';
+    ctx.fill();
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = 'rgba(126, 196, 247, 0.45)';
+    ctx.stroke();
+
+    // 轨道底槽
+    roundRect(ctx, m.x, m.y, m.w, m.h, 20);
+    ctx.fillStyle = '#152E52';
+    ctx.fill();
+
+    ctx.save();
+    roundRect(ctx, m.x, m.y, m.w, m.h, 20);
+    ctx.clip();
+
+    // 黄色擦板区（甜点区两侧）
+    const bankL = (m.sweetCenter - m.sweetHalf - m.bankMargin) * m.w;
+    const bankW = (m.sweetHalf + m.bankMargin) * 2 * m.w;
+    ctx.fillStyle = COLORS.bankAmber;
+    ctx.fillRect(m.x + bankL, m.y, bankW, m.h);
+
+    // 绿色空心甜点区
+    const sweetL = (m.sweetCenter - m.sweetHalf) * m.w;
+    const sweetW = m.sweetHalf * 2 * m.w;
+    const sg = ctx.createLinearGradient(0, m.y, 0, m.y + m.h);
+    sg.addColorStop(0, COLORS.sweetBright);
+    sg.addColorStop(1, COLORS.sweetGreen);
+    ctx.fillStyle = sg;
+    ctx.fillRect(m.x + sweetL, m.y, sweetW, m.h);
+
+    // 甜点中心细标线
+    ctx.fillStyle = 'rgba(255,255,255,0.85)';
+    ctx.fillRect(m.x + m.sweetCenter * m.w - 2, m.y + 4, 4, m.h - 8);
+    ctx.restore();
+
+    // 轨道描边
+    roundRect(ctx, m.x, m.y, m.w, m.h, 20);
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = COLORS.ink;
+    ctx.stroke();
+
+    // 移动指针（三角形 + 亮白指针条）
+    const curVal = m.lockedVal !== null ? m.lockedVal : m.val;
+    const px = m.x + curVal * m.w;
+    ctx.fillStyle = COLORS.white;
+    ctx.strokeStyle = COLORS.ink;
+    ctx.lineWidth = 4;
+    roundRect(ctx, px - 7, m.y - 8, 14, m.h + 16, 7);
+    ctx.fill();
+    ctx.stroke();
+
+    // 上方小三角
+    ctx.beginPath();
+    ctx.moveTo(px, m.y - 10);
+    ctx.lineTo(px - 10, m.y - 24);
+    ctx.lineTo(px + 10, m.y - 24);
+    ctx.closePath();
+    ctx.fillStyle = COLORS.signalYellow;
+    ctx.fill();
+    ctx.stroke();
+
+    // 轻量操作说明（静音也能 3 秒看懂）
+    ctx.font = 'bold 20px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = 'rgba(234, 246, 255, 0.9)';
+    const hintText = state.phase === 'ready'
+      ? '👆 单击任意处投篮 · 绿区空心3分 / 黄区擦板2分'
+      : '绿区空心 3分 · 黄区擦板 2分 · 连进≥3 每球+1🔥';
+    ctx.fillText(hintText, m.x + m.w / 2, m.y + m.h + 36);
+
+    ctx.restore();
+
+    // 首屏轻呼吸脉冲提示（首次单击后立刻消失）
+    if (state.phase === 'ready' && state.firstTapHintAlpha > 0) {
+      const pulse = 0.85 + Math.sin(state.clock * 5) * 0.15;
+      ctx.save();
+      ctx.translate(310, 625);
+      ctx.scale(pulse, pulse);
+      roundRect(ctx, -148, -32, 296, 64, 32);
+      ctx.fillStyle = 'rgba(255, 210, 63, 0.96)';
+      ctx.fill();
+      ctx.lineWidth = 5;
+      ctx.strokeStyle = COLORS.ink;
+      ctx.stroke();
+
+      ctx.fillStyle = COLORS.ink;
+      ctx.font = '900 28px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('点一下，马上开投！', 0, 1);
+      ctx.restore();
+    }
+  }
+
+  // =========================================================================
+  // 10. 左侧安全区 HUD（标题、静音、倒计时、分数、命中/最高、连进火焰）
+  // =========================================================================
+  function drawHUD() {
+    ctx.save();
+
+    // 标题与静音按钮
+    ctx.fillStyle = COLORS.white;
+    ctx.font = '900 30px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('大肥鲸投篮', 34, 68);
+
+    // 静音按钮
+    roundRect(ctx, MUTE_BTN.x, MUTE_BTN.y, MUTE_BTN.w, MUTE_BTN.h, 14);
+    ctx.fillStyle = 'rgba(10, 28, 54, 0.65)';
+    ctx.fill();
+    ctx.lineWidth = 2.5;
+    ctx.strokeStyle = 'rgba(234, 246, 255, 0.4)';
+    ctx.stroke();
+    ctx.font = '24px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(AudioEngine.muted ? '🔇' : '🔊', MUTE_BTN.x + MUTE_BTN.w / 2, MUTE_BTN.y + MUTE_BTN.h / 2 + 1);
+
+    // 主计分与倒计时卡片（严格控制在左侧 x: 30..340）
+    roundRect(ctx, 30, 102, 310, 128, 22);
+    ctx.fillStyle = 'rgba(9, 25, 50, 0.78)';
+    ctx.fill();
+    ctx.lineWidth = 3.5;
+    const isUrgent = state.phase === 'playing' && state.timeLeft <= 10;
+    ctx.strokeStyle = isUrgent ? COLORS.hoopRed : 'rgba(126, 196, 247, 0.45)';
+    ctx.stroke();
+
+    // 得分
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#9ECBF2';
+    ctx.font = 'bold 20px sans-serif';
+    ctx.fillText('得分', 50, 128);
+
+    ctx.fillStyle = COLORS.signalYellow;
+    ctx.font = '900 54px -apple-system, BlinkMacSystemFont, sans-serif';
+    ctx.fillText(String(state.score), 48, 178);
+
+    // 倒计时胶囊
+    const secDisplay = Math.ceil(state.timeLeft);
+    const urgentPulse = isUrgent ? (1 + Math.sin(state.clock * 14) * 0.08) : 1;
+    ctx.save();
+    ctx.translate(256, 152);
+    ctx.scale(urgentPulse, urgentPulse);
+    roundRect(ctx, -64, -34, 128, 68, 18);
+    ctx.fillStyle = isUrgent ? COLORS.hoopRed : '#18427A';
+    ctx.fill();
+    ctx.fillStyle = COLORS.white;
+    ctx.font = '900 36px -apple-system, BlinkMacSystemFont, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(secDisplay + 's', 0, 2);
+    ctx.restore();
+
+    // 命中与历史最高小条
+    ctx.fillStyle = 'rgba(234, 246, 255, 0.85)';
+    ctx.font = 'bold 19px sans-serif';
+    ctx.textAlign = 'left';
+    ctx.fillText(`命中 ${state.made}/${state.shots}   最高 ${state.best}`, 48, 214);
+
+    // 连进火焰徽章
+    if (state.streak >= 2) {
+      const fire = state.streak >= 3;
+      const sx = 30;
+      const sy = 242;
+      roundRect(ctx, sx, sy, 182, 46, 23);
+      ctx.fillStyle = fire ? '#FF5722' : '#2669B2';
+      ctx.fill();
+      ctx.lineWidth = 3.5;
+      ctx.strokeStyle = fire ? COLORS.signalYellow : COLORS.ink;
+      ctx.stroke();
+
+      ctx.fillStyle = COLORS.white;
+      ctx.font = '900 22px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(fire ? `🔥 ${state.streak}连进 (+1)` : `✨ ${state.streak}连进`, sx + 91, sy + 24);
+    }
+
+    // 最后 10 秒屏幕边缘红光紧张感
+    if (isUrgent) {
+      const edgeAlpha = 0.14 + Math.sin(state.clock * 10) * 0.08;
+      ctx.strokeStyle = `rgba(255, 59, 48, ${edgeAlpha})`;
+      ctx.lineWidth = 24;
+      ctx.strokeRect(0, 0, W, H);
+    }
+
+    ctx.restore();
+  }
+
+  // =========================================================================
+  // 11. 结算弹窗（居中偏左安全区，绝不压右侧 1/6 和底部区域）
+  // =========================================================================
+  function drawGameOver() {
+    if (state.phase !== 'gameover') return;
+    const titleInfo = getTitle(state.score);
+    const rate = state.shots > 0 ? Math.round((state.made / state.shots) * 100) : 0;
+
+    ctx.save();
+    ctx.fillStyle = 'rgba(5, 14, 30, 0.72)';
+    ctx.fillRect(0, 0, W, H);
+
+    // 卡片区域：x: 42..562 (w=520), y: 215..920 (h=705)，严格避开右侧和底部安全区
+    const cx = 302;
+    const cardX = 42;
+    const cardY = 215;
+    const cardW = 520;
+    const cardH = 705;
+
+    roundRect(ctx, cardX, cardY, cardW, cardH, 34);
+    ctx.fillStyle = '#0F2C56';
+    ctx.fill();
+    ctx.lineWidth = 6;
+    ctx.strokeStyle = COLORS.signalYellow;
+    ctx.stroke();
+
+    // 顶部标题条
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#9ECBF2';
+    ctx.font = 'bold 26px sans-serif';
+    ctx.fillText('时间到！本局战绩', cx, cardY + 54);
+
+    // 总分
+    ctx.fillStyle = COLORS.signalYellow;
+    ctx.font = '900 112px -apple-system, BlinkMacSystemFont, sans-serif';
+    ctx.fillText(String(state.score), cx, cardY + 150);
+
+    // 破纪录角标
+    if (state.newBest && state.score > 0) {
+      roundRect(ctx, cx + 88, cardY + 94, 126, 36, 18);
+      ctx.fillStyle = COLORS.hoopRed;
+      ctx.fill();
+      ctx.fillStyle = COLORS.white;
+      ctx.font = '900 18px sans-serif';
+      ctx.fillText('新纪录!', cx + 151, cardY + 113);
+    }
+
+    // 称号徽章
+    roundRect(ctx, cardX + 60, cardY + 232, cardW - 120, 74, 37);
+    ctx.fillStyle = '#1A4B8C';
+    ctx.fill();
+    ctx.lineWidth = 3.5;
+    ctx.strokeStyle = COLORS.whaleLight;
+    ctx.stroke();
+
+    ctx.fillStyle = COLORS.white;
+    ctx.font = '900 34px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif';
+    ctx.fillText(`${titleInfo.badge} ${titleInfo.name}`, cx, cardY + 270);
+
+    ctx.fillStyle = '#CBE4FA';
+    ctx.font = '22px sans-serif';
+    ctx.fillText(titleInfo.desc, cx, cardY + 338);
+
+    // 三项核心数据格
+    const stats = [
+      { label: '命中 / 出手', val: `${state.made}/${state.shots} (${rate}%)` },
+      { label: '最高连进', val: `${state.maxStreak} 球` },
+      { label: '历史最高', val: `${state.best} 分` }
+    ];
+    stats.forEach((st, idx) => {
+      const boxW = 148;
+      const bx = cardX + 26 + idx * (boxW + 12);
+      const by = cardY + 378;
+      roundRect(ctx, bx, by, boxW, 98, 18);
+      ctx.fillStyle = 'rgba(7, 21, 43, 0.65)';
+      ctx.fill();
+      ctx.fillStyle = '#8FBCE6';
+      ctx.font = 'bold 18px sans-serif';
+      ctx.fillText(st.label, bx + boxW / 2, by + 30);
+      ctx.fillStyle = COLORS.white;
+      ctx.font = '900 24px sans-serif';
+      ctx.fillText(st.val, bx + boxW / 2, by + 68);
+    });
+
+    // 评论区报分引导
+    ctx.fillStyle = COLORS.signalYellow;
+    ctx.font = 'bold 22px sans-serif';
+    ctx.fillText('💬 截图去评论区报分，看看谁是抽象球王！', cx, cardY + 522);
+
+    // 再来一局按钮
+    roundRect(ctx, RESTART_BTN.x, RESTART_BTN.y, RESTART_BTN.w, RESTART_BTN.h, 43);
+    const btnGrad = ctx.createLinearGradient(0, RESTART_BTN.y, 0, RESTART_BTN.y + RESTART_BTN.h);
+    btnGrad.addColorStop(0, '#FFE066');
+    btnGrad.addColorStop(1, '#F5B800');
+    ctx.fillStyle = btnGrad;
+    ctx.fill();
+    ctx.lineWidth = 5;
+    ctx.strokeStyle = COLORS.ink;
+    ctx.stroke();
+
+    ctx.fillStyle = COLORS.ink;
+    ctx.font = '900 34px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif';
+    ctx.fillText('单击再来一局', RESTART_BTN.x + RESTART_BTN.w / 2, RESTART_BTN.y + RESTART_BTN.h / 2 + 2);
+
+    ctx.restore();
+  }
+
+  function drawParticlesAndPopups() {
+    state.particles.forEach((p) => {
+      const alpha = Math.max(0, p.life / p.maxLife);
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.translate(p.x, p.y);
+      ctx.rotate(p.rot);
+      ctx.fillStyle = p.color;
+      if (p.kind === 'confetti') {
+        ctx.fillRect(-p.size / 2, -p.size * 0.35, p.size, p.size * 0.7);
+      } else {
+        ctx.beginPath();
+        ctx.arc(0, 0, p.size * alpha, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    });
+
+    state.popups.forEach((pop) => {
+      const alpha = Math.min(1, pop.life / 0.35);
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.font = `900 ${pop.size}px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.lineWidth = 7;
+      ctx.strokeStyle = COLORS.ink;
+      ctx.strokeText(pop.text, pop.x, pop.y);
+      ctx.fillStyle = pop.color;
+      ctx.fillText(pop.text, pop.x, pop.y);
+      ctx.restore();
+    });
+
+    if (state.screenFlash > 0) {
+      ctx.save();
+      ctx.globalAlpha = state.screenFlash;
+      ctx.fillStyle = state.screenFlashColor;
+      ctx.fillRect(0, 0, W, H);
+      ctx.restore();
+    }
+  }
+
+  // =========================================================================
+  // 12. 渲染主循环
+  // =========================================================================
+  function render() {
+    ctx.save();
+    ctx.scale(dpr, dpr);
+
+    drawArena();
+    drawHoopBack();
+
+    // 球穿过篮网时先画球，再画前景篮网和篮筐前环，制造真实穿网层次
+    if (state.ball.active && state.ball.behindRim) {
+      drawBallTrail();
+      drawBasketball(state.ball.x, state.ball.y, state.ball.r, state.ball.rot, state.ball.scale);
+    }
+
+    drawHoopFrontAndNet();
+    drawWhale();
+
+    if (state.ball.active && !state.ball.behindRim) {
+      drawBallTrail();
+      drawBasketball(state.ball.x, state.ball.y, state.ball.r, state.ball.rot, state.ball.scale);
+    }
+
+    drawParticlesAndPopups();
+    drawPowerMeter();
+    drawHUD();
+    drawGameOver();
+
+    ctx.restore();
+  }
+
+  // 暴露只读调试句柄（方便自动化自测验证结算与状态，不影响正常游玩）
+  window.__DFJ_GAME__ = {
+    state,
+    resetGame,
+    fireShot,
+    forceGameOver(scoreOverride) {
+      if (typeof scoreOverride === 'number') {
+        state.score = scoreOverride;
+        if (scoreOverride > state.best) {
+          state.best = scoreOverride;
+          state.newBest = true;
+          saveBest(state.best);
+        }
+      }
+      state.timeLeft = 0;
+      state.phase = 'gameover';
+      state.gameoverLockUntil = 0;
+    }
+  };
+
+  resetGame(false);
+
+  let lastTime = performance.now();
+  function loop(now) {
+    const dt = Math.min(0.05, Math.max(0, (now - lastTime) / 1000));
+    lastTime = now;
+    update(dt);
+    render();
+    requestAnimationFrame(loop);
+  }
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
