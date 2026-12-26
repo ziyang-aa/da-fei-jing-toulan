@@ -368,11 +368,11 @@
     paused: false,
     gameoverLockUntil: 0,
 
-    // 力量条（避开右侧和底部安全区）
+    // 力量条（居中协调且右侧留足抖音按钮安全区）
     meter: {
-      x: 56,
+      x: 68,
       y: 992,
-      w: 500,
+      w: 520,
       h: 44,
       val: 0.15,
       dir: 1,
@@ -383,11 +383,11 @@
       lockedVal: null
     },
 
-    // 篮筐（安全区靠左偏中，避免太靠右被按钮遮挡，且与左上 HUD 保持留白）
+    // 篮筐（严格居中在画布正中 x=360，且与左上 HUD 保持充足留白）
     hoop: {
-      baseX: 335,
-      x: 335,
-      y: 392,
+      baseX: 360,
+      x: 360,
+      y: 412,
       rimRadius: 56,
       movePhase: 0,
       moveAmp: 0,
@@ -398,9 +398,9 @@
       netDir: 0
     },
 
-    // 大肥鲸角色动画状态机
+    // 大肥鲸角色动画状态机（与篮筐严格同轴居中 x=360）
     whale: {
-      x: 310,
+      x: 360,
       y: 842,
       anim: 'idle', // 'idle' | 'shoot' | 'celebrate' | 'miss'
       animTimer: 0,
@@ -477,7 +477,7 @@
       m.sweetHalf = Math.max(0.056, 0.095 - extra * 0.0055);
       m.bankMargin = Math.max(0.044, 0.065 - extra * 0.003);
       m.speed = Math.min(1.95, 1.18 + extra * 0.11);
-      state.hoop.moveAmp = Math.min(125, 58 + extra * 11);
+      state.hoop.moveAmp = Math.min(108, 54 + extra * 9);
       state.hoop.moveSpeed = Math.min(2.6, 1.35 + extra * 0.17);
     } else if (s === 3) {
       m.sweetHalf = 0.088;
@@ -995,10 +995,10 @@
     ctx.fillStyle = bg;
     ctx.fillRect(0, 0, W, H);
 
-    // 2. 顶部聚光灯光束（连进 >= 3 变暖金）
+    // 2. 顶部聚光灯光束（连进 >= 3 变暖金，严格以 x=360 对称）
     const beamColor = state.streak >= 3 ? 'rgba(255, 210, 63, 0.12)' : 'rgba(126, 196, 247, 0.09)';
     ctx.save();
-    [130, 340, 540].forEach((bx, idx) => {
+    [160, 360, 560].forEach((bx, idx) => {
       ctx.beginPath();
       ctx.moveTo(bx - 16, 0);
       ctx.lineTo(bx + 16, 0);
@@ -1046,23 +1046,23 @@
     ctx.fillStyle = floorGrad;
     ctx.fillRect(0, 544, W, H - 544);
 
-    // 地板透视木纹线
+    // 地板透视木纹线（以正中 x=360 对称）
     ctx.strokeStyle = 'rgba(70, 35, 10, 0.16)';
     ctx.lineWidth = 2;
     for (let i = -5; i <= 5; i++) {
       ctx.beginPath();
-      ctx.moveTo(W * 0.47 + i * 54, 544);
-      ctx.lineTo(W * 0.47 + i * 168, H);
+      ctx.moveTo(W * 0.5 + i * 54, 544);
+      ctx.lineTo(W * 0.5 + i * 168, H);
       ctx.stroke();
     }
 
-    // 罚球禁区（深蓝油漆区 + 白色标线）
+    // 罚球禁区（深蓝油漆区 + 白色标线，以正中 x=360 对称）
     ctx.save();
     ctx.beginPath();
-    ctx.moveTo(215, 544);
-    ctx.lineTo(455, 544);
-    ctx.lineTo(520, 790);
-    ctx.lineTo(150, 790);
+    ctx.moveTo(240, 544);
+    ctx.lineTo(480, 544);
+    ctx.lineTo(545, 790);
+    ctx.lineTo(175, 790);
     ctx.closePath();
     ctx.fillStyle = 'rgba(18, 58, 109, 0.55)';
     ctx.fill();
@@ -1072,12 +1072,12 @@
 
     // 罚球弧线
     ctx.beginPath();
-    ctx.ellipse(335, 790, 145, 42, 0, 0, Math.PI);
+    ctx.ellipse(360, 790, 145, 42, 0, 0, Math.PI);
     ctx.stroke();
 
     // 三分线大弧
     ctx.beginPath();
-    ctx.ellipse(335, 650, 330, 260, 0, 0.08 * Math.PI, 0.92 * Math.PI);
+    ctx.ellipse(360, 650, 330, 260, 0, 0.08 * Math.PI, 0.92 * Math.PI);
     ctx.strokeStyle = 'rgba(234, 246, 255, 0.48)';
     ctx.lineWidth = 5;
     ctx.stroke();
@@ -1096,8 +1096,8 @@
     ctx.fillStyle = '#1B3A63';
     ctx.strokeStyle = COLORS.ink;
     ctx.lineWidth = 4;
-    ctx.fillRect(hx - 14, hy + 20, 28, 174);
-    ctx.strokeRect(hx - 14, hy + 20, 28, 174);
+    ctx.fillRect(hx - 14, hy + 20, 28, 154);
+    ctx.strokeRect(hx - 14, hy + 20, 28, 154);
 
     // 篮板阴影
     roundRect(ctx, hx - 102, hy - 140, 204, 148, 14);
@@ -1506,11 +1506,11 @@
 
     ctx.restore();
 
-    // 首屏轻呼吸脉冲提示（首次单击后立刻消失）
+    // 首屏轻呼吸脉冲提示（首次单击后立刻消失，居中 x=360）
     if (state.phase === 'ready' && state.firstTapHintAlpha > 0) {
       const pulse = 0.85 + Math.sin(state.clock * 5) * 0.15;
       ctx.save();
-      ctx.translate(310, 625);
+      ctx.translate(360, 625);
       ctx.scale(pulse, pulse);
       roundRect(ctx, -148, -32, 296, 64, 32);
       ctx.fillStyle = 'rgba(255, 210, 63, 0.96)';
@@ -1552,8 +1552,8 @@
     ctx.textAlign = 'center';
     ctx.fillText(AudioEngine.muted ? '🔇' : '🔊', MUTE_BTN.x + MUTE_BTN.w / 2, MUTE_BTN.y + MUTE_BTN.h / 2 + 1);
 
-    // 主计分与倒计时卡片（严格控制在左侧 x: 30..340）
-    roundRect(ctx, 30, 102, 310, 128, 22);
+    // 主计分与倒计时卡片（紧凑位于左上安全区，底部 y=214 彻底避开篮板与移动提示）
+    roundRect(ctx, 30, 96, 300, 118, 22);
     ctx.fillStyle = 'rgba(9, 25, 50, 0.78)';
     ctx.fill();
     ctx.lineWidth = 3.5;
@@ -1564,24 +1564,24 @@
     // 得分
     ctx.textAlign = 'left';
     ctx.fillStyle = '#9ECBF2';
-    ctx.font = 'bold 20px sans-serif';
-    ctx.fillText('得分', 50, 128);
+    ctx.font = 'bold 19px sans-serif';
+    ctx.fillText('得分', 48, 120);
 
     ctx.fillStyle = COLORS.signalYellow;
-    ctx.font = '900 54px -apple-system, BlinkMacSystemFont, sans-serif';
-    ctx.fillText(String(state.score), 48, 178);
+    ctx.font = '900 50px -apple-system, BlinkMacSystemFont, sans-serif';
+    ctx.fillText(String(state.score), 46, 166);
 
     // 倒计时胶囊
     const secDisplay = Math.ceil(state.timeLeft);
     const urgentPulse = isUrgent ? (1 + Math.sin(state.clock * 14) * 0.08) : 1;
     ctx.save();
-    ctx.translate(256, 152);
+    ctx.translate(248, 144);
     ctx.scale(urgentPulse, urgentPulse);
-    roundRect(ctx, -64, -34, 128, 68, 18);
+    roundRect(ctx, -60, -30, 120, 60, 16);
     ctx.fillStyle = isUrgent ? COLORS.hoopRed : '#18427A';
     ctx.fill();
     ctx.fillStyle = COLORS.white;
-    ctx.font = '900 36px -apple-system, BlinkMacSystemFont, sans-serif';
+    ctx.font = '900 34px -apple-system, BlinkMacSystemFont, sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(secDisplay + 's', 0, 2);
@@ -1589,16 +1589,16 @@
 
     // 命中与历史最高小条
     ctx.fillStyle = 'rgba(234, 246, 255, 0.85)';
-    ctx.font = 'bold 19px sans-serif';
+    ctx.font = 'bold 18px sans-serif';
     ctx.textAlign = 'left';
-    ctx.fillText(`命中 ${state.made}/${state.shots}   最高 ${state.best}`, 48, 214);
+    ctx.fillText(`命中 ${state.made}/${state.shots}   最高 ${state.best}`, 46, 198);
 
-    // 连进火焰徽章
+    // 连进火焰徽章（横置于计分卡右侧顶部，彻底不压篮筐移动区）
     if (state.streak >= 2) {
       const fire = state.streak >= 3;
-      const sx = 30;
-      const sy = 242;
-      roundRect(ctx, sx, sy, 182, 46, 23);
+      const sx = 346;
+      const sy = 104;
+      roundRect(ctx, sx, sy, 186, 48, 24);
       ctx.fillStyle = fire ? '#FF5722' : '#2669B2';
       ctx.fill();
       ctx.lineWidth = 3.5;
@@ -1609,7 +1609,7 @@
       ctx.font = '900 22px sans-serif';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(fire ? `🔥 ${state.streak}连进 (+1)` : `✨ ${state.streak}连进`, sx + 91, sy + 24);
+      ctx.fillText(fire ? `🔥 ${state.streak}连进 (+1)` : `✨ ${state.streak}连进`, sx + 93, sy + 25);
     }
 
     // 最后 10 秒屏幕边缘红光紧张感
